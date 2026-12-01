@@ -17,6 +17,8 @@ limitations under the License.
 package v1
 
 import (
+	"time"
+
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -37,6 +39,28 @@ type AccountSpec struct {
 // AccountStatus defines the observed state of Account.
 type AccountStatus struct {
 	Ready bool `json:"ready"`
+
+	// Maintenance pauses this account's monitors until it ends.
+	//+optional
+	Maintenance *MaintenanceWindow `json:"maintenance,omitempty"`
+}
+
+// MaintenanceWindow pauses monitors until a deadline.
+type MaintenanceWindow struct {
+	// Reason describes what started the maintenance.
+	Reason string `json:"reason"`
+
+	// Operation identifies the operation that started the maintenance, so its completion can end it.
+	//+optional
+	Operation string `json:"operation,omitempty"`
+
+	// Until is when the maintenance ends.
+	Until metav1.Time `json:"until"`
+}
+
+// Active reports whether the maintenance window is in effect at now.
+func (m *MaintenanceWindow) Active(now time.Time) bool {
+	return m != nil && now.Before(m.Until.Time)
 }
 
 //+kubebuilder:object:root=true
@@ -44,6 +68,7 @@ type AccountStatus struct {
 //+kubebuilder:resource:scope=Cluster
 //+kubebuilder:printcolumn:name="Ready",type="boolean",JSONPath=".status.ready"
 //+kubebuilder:printcolumn:name="Default",type="boolean",JSONPath=".spec.isDefault"
+//+kubebuilder:printcolumn:name="Maintenance Until",type="date",JSONPath=".status.maintenance.until"
 //+kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp"
 
 // Account is the Schema for the accounts API.

@@ -52,6 +52,8 @@ type MonitorStatus struct {
 	Running bool  `json:"running,omitempty"`
 	// Status mirrors Running for the scale subresource. 0 is paused, 1 is running.
 	Status int32 `json:"status,omitempty"`
+	// MaintenancePaused is set when the monitor was paused by an account maintenance window.
+	MaintenancePaused bool `json:"maintenancePaused,omitempty"`
 	// SourceRef references the object that created this Monitor.
 	SourceRef *corev1.TypedLocalObjectReference `json:"sourceRef,omitempty"`
 }

@@ -146,6 +146,10 @@ spec:
               id:
                 format: int64
                 type: integer
+              maintenancePaused:
+                description: MaintenancePaused is set when the monitor was paused
+                  by an account maintenance window.
+                type: boolean
               ready:
                 type: boolean
               running:

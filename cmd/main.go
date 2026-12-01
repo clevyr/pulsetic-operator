@@ -21,9 +21,12 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"time"
 
 	pulseticv1 "github.com/clevyr/pulsetic-operator/api/v1"
 	"github.com/clevyr/pulsetic-operator/internal/controller"
+	"github.com/clevyr/pulsetic-operator/internal/maintenance/gke"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -90,6 +93,18 @@ func main() {
 	opts := zap.Options{
 		Development: true,
 	}
+	var gkeUpgradeSubscription, gkeUpgradeNamespaceSelector string
+	var gkeUpgradeMaxDuration, gkeUpgradeGracePeriod time.Duration
+	flag.StringVar(&gkeUpgradeSubscription, "gke-upgrade-subscription", "",
+		"Pub/Sub subscription (projects/<project>/subscriptions/<name>) that receives GKE cluster notifications. "+
+			"When set, monitors are paused while a node pool upgrades.")
+	flag.DurationVar(&gkeUpgradeMaxDuration, "gke-upgrade-max-duration", 2*time.Hour,
+		"How long monitors stay paused if the upgrade completion notification never arrives.")
+	flag.DurationVar(&gkeUpgradeGracePeriod, "gke-upgrade-grace-period", 15*time.Minute,
+		"How long monitors stay paused after a node pool upgrade completes.")
+	flag.StringVar(&gkeUpgradeNamespaceSelector, "gke-upgrade-namespace-selector", "",
+		"Label selector for the namespaces whose monitors are paused during a node pool upgrade. "+
+			"Empty matches every namespace.")
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
 
@@ -217,10 +232,17 @@ func main() {
 		os.Exit(1)
 	}
 
+	maintenanceNamespaceSelector, err := labels.Parse(gkeUpgradeNamespaceSelector)
+	if err != nil {
+		setupLog.Error(err, "invalid --gke-upgrade-namespace-selector")
+		os.Exit(1)
+	}
+
 	if err = (&controller.MonitorReconciler{
-		Client:   mgr.GetClient(),
-		Scheme:   mgr.GetScheme(),
-		Recorder: mgr.GetEventRecorder("pulsetic-controller"),
+		Client:                       mgr.GetClient(),
+		Scheme:                       mgr.GetScheme(),
+		Recorder:                     mgr.GetEventRecorder("pulsetic-controller"),
+		MaintenanceNamespaceSelector: maintenanceNamespaceSelector,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Monitor")
 		os.Exit(1)
@@ -250,6 +272,18 @@ func main() {
 		os.Exit(1)
 	}
 	//+kubebuilder:scaffold:builder
+
+	if gkeUpgradeSubscription != "" {
+		if err := mgr.Add(&gke.UpgradeListener{
+			Client:       mgr.GetClient(),
+			Subscription: gkeUpgradeSubscription,
+			MaxDuration:  gkeUpgradeMaxDuration,
+			GracePeriod:  gkeUpgradeGracePeriod,
+		}); err != nil {
+			setupLog.Error(err, "unable to add GKE upgrade listener")
+			os.Exit(1)
+		}
+	}
 
 	if metricsCertWatcher != nil {
 		setupLog.Info("Adding metrics certificate watcher to manager")

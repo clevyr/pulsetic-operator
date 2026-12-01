@@ -21,6 +21,9 @@ spec:
     - jsonPath: .spec.isDefault
       name: Default
       type: boolean
+    - jsonPath: .status.maintenance.until
+      name: Maintenance Until
+      type: date
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -114,6 +117,24 @@ spec:
           status:
             description: AccountStatus defines the observed state of Account.
             properties:
+              maintenance:
+                description: Maintenance pauses this account's monitors until it ends.
+                properties:
+                  operation:
+                    description: Operation identifies the operation that started the
+                      maintenance, so its completion can end it.
+                    type: string
+                  reason:
+                    description: Reason describes what started the maintenance.
+                    type: string
+                  until:
+                    description: Until is when the maintenance ends.
+                    format: date-time
+                    type: string
+                required:
+                - reason
+                - until
+                type: object
               ready:
                 type: boolean
             required:

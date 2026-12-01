@@ -22,16 +22,22 @@ import (
 	"time"
 
 	pulseticv1 "github.com/clevyr/pulsetic-operator/api/v1"
+	"github.com/clevyr/pulsetic-operator/internal/maintenance"
 	"github.com/clevyr/pulsetic-operator/internal/pulsetic"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
 // MonitorReconciler reconciles a Monitor object.
@@ -39,12 +45,18 @@ type MonitorReconciler struct {
 	client.Client
 	Scheme   *runtime.Scheme
 	Recorder events.EventRecorder
+
+	// MaintenanceNamespaceSelector limits maintenance pauses to monitors in matching namespaces.
+	// Nil matches every namespace.
+	MaintenanceNamespaceSelector labels.Selector
 }
 
 //+kubebuilder:rbac:groups=pulsetic.clevyr.com,resources=monitors,verbs=get;list;watch;create;update;patch;delete
 //+kubebuilder:rbac:groups=pulsetic.clevyr.com,resources=monitors/status,verbs=get;update;patch
 //+kubebuilder:rbac:groups=pulsetic.clevyr.com,resources=monitors/finalizers,verbs=update
 //+kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
+//+kubebuilder:rbac:groups=pulsetic.clevyr.com,resources=accounts,verbs=get;list;watch
+//+kubebuilder:rbac:groups=core,resources=namespaces,verbs=get;list;watch
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
@@ -108,8 +120,16 @@ func (r *MonitorReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return ctrl.Result{}, nil
 	}
 
+	now := time.Now()
+	inMaintenance := account.Status.Maintenance.Active(now)
+	if inMaintenance {
+		if inMaintenance, err = r.maintenanceApplies(ctx, monitor.Namespace); err != nil {
+			r.Recorder.Eventf(monitor, nil, corev1.EventTypeWarning, "GetNamespaceFailed", "GetNamespace", "%v", err)
+			return ctrl.Result{}, err
+		}
+	}
 	params := monitor.Spec.Monitor.ToMonitor(account.Spec.MonitorDefaults).EditParams()
-	params.IsRunning = monitor.Spec.Monitor.DesiredRunning()
+	var maintenancePaused bool
 
 	psmonitor, err := tryFindMonitor(ctx, psclient, monitor.Status.ID, monitor.Spec.Monitor.URL)
 	if err != nil {
@@ -123,9 +143,20 @@ func (r *MonitorReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 			r.Recorder.Eventf(monitor, nil, corev1.EventTypeWarning, "CreateMonitorFailed", "CreateMonitor", "%v", err)
 			return ctrl.Result{}, err
 		}
+		params.IsRunning, maintenancePaused = maintenance.DesiredRunning(
+			monitor.Spec.Monitor.DesiredRunning(), psmonitor.IsRunning, inMaintenance, monitor.Status.MaintenancePaused,
+		)
 		if params.IsRunning != nil && *params.IsRunning != psmonitor.IsRunning {
 			if psmonitor, err = psclient.Monitors().UpdateParams(ctx, psmonitor.ID, params); err != nil {
-				r.Recorder.Eventf(monitor, nil, corev1.EventTypeWarning, "UpdateMonitorFailed", "UpdateMonitor", "%v", err)
+				r.Recorder.Eventf(
+					monitor,
+					nil,
+					corev1.EventTypeWarning,
+					"UpdateMonitorFailed",
+					"UpdateMonitor",
+					"%v",
+					err,
+				)
 				return ctrl.Result{}, err
 			}
 		}
@@ -134,6 +165,9 @@ func (r *MonitorReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 			"Created monitor %q in %v, next run in %v", monitor.Name, time.Since(start), monitor.Spec.Interval.Duration,
 		)
 	} else {
+		params.IsRunning, maintenancePaused = maintenance.DesiredRunning(
+			monitor.Spec.Monitor.DesiredRunning(), psmonitor.IsRunning, inMaintenance, monitor.Status.MaintenancePaused,
+		)
 		psmonitor, err = psclient.Monitors().UpdateParams(ctx, psmonitor.ID, params)
 		if err != nil {
 			r.Recorder.Eventf(monitor, nil, corev1.EventTypeWarning, "UpdateMonitorFailed", "UpdateMonitor", "%v", err)
@@ -157,6 +191,7 @@ func (r *MonitorReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	monitor.Status.Ready = true
 	monitor.Status.ID = psmonitor.ID
 	monitor.Status.Running = psmonitor.IsRunning
+	monitor.Status.MaintenancePaused = maintenancePaused
 	monitor.Status.Status = 0
 	if psmonitor.IsRunning {
 		monitor.Status.Status = 1
@@ -174,7 +209,13 @@ func (r *MonitorReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		}
 	}
 
-	return ctrl.Result{RequeueAfter: monitor.Spec.Interval.Duration}, nil
+	requeueAfter := monitor.Spec.Interval.Duration
+	if inMaintenance {
+		if untilEnd := account.Status.Maintenance.Until.Sub(now) + time.Second; untilEnd < requeueAfter {
+			requeueAfter = untilEnd
+		}
+	}
+	return ctrl.Result{RequeueAfter: requeueAfter}, nil
 }
 
 const SourceRefIndex = "status.sourceRef"
@@ -196,8 +237,66 @@ func (r *MonitorReconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&pulseticv1.Monitor{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Watches(
+			&pulseticv1.Account{},
+			handler.EnqueueRequestsFromMapFunc(r.monitorsForAccount),
+			builder.WithPredicates(maintenanceChangedPredicate()),
+		).
 		Named("monitor").
 		Complete(r)
+}
+
+func (r *MonitorReconciler) maintenanceApplies(ctx context.Context, namespace string) (bool, error) {
+	if r.MaintenanceNamespaceSelector == nil || r.MaintenanceNamespaceSelector.Empty() {
+		return true, nil
+	}
+
+	ns := &corev1.Namespace{}
+	if err := r.Get(ctx, client.ObjectKey{Name: namespace}, ns); err != nil {
+		return false, err
+	}
+	return r.MaintenanceNamespaceSelector.Matches(labels.Set(ns.Labels)), nil
+}
+
+func (r *MonitorReconciler) monitorsForAccount(ctx context.Context, obj client.Object) []reconcile.Request {
+	account, ok := obj.(*pulseticv1.Account)
+	if !ok {
+		return nil
+	}
+
+	list := &pulseticv1.MonitorList{}
+	if err := r.List(ctx, list); err != nil {
+		log.FromContext(ctx).Error(err, "Failed to list monitors for account", "account", account.Name)
+		return nil
+	}
+
+	requests := make([]reconcile.Request, 0, len(list.Items))
+	for _, monitor := range list.Items {
+		name := monitor.Spec.Account.Name
+		if name == account.Name || (name == "" && account.Spec.IsDefault) {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&monitor)})
+		}
+	}
+	return requests
+}
+
+func maintenanceChangedPredicate() predicate.Funcs {
+	return predicate.Funcs{
+		CreateFunc:  func(event.CreateEvent) bool { return false },
+		DeleteFunc:  func(event.DeleteEvent) bool { return false },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			oldAccount, ok := e.ObjectOld.(*pulseticv1.Account)
+			if !ok {
+				return false
+			}
+			newAccount, ok := e.ObjectNew.(*pulseticv1.Account)
+			if !ok {
+				return false
+			}
+			return !equality.Semantic.DeepEqual(oldAccount.Status.Maintenance, newAccount.Status.Maintenance)
+		},
+	}
 }
 
 func tryFindMonitor(ctx context.Context, c pulsetic.Client, id int64, url string) (pulsetic.Monitor, error) {
