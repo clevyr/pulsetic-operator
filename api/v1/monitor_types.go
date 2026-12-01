@@ -50,6 +50,8 @@ type MonitorStatus struct {
 	Ready   bool  `json:"ready"`
 	ID      int64 `json:"id,omitempty"`
 	Running bool  `json:"running,omitempty"`
+	// Status mirrors Running for the scale subresource. 0 is paused, 1 is running.
+	Status int32 `json:"status,omitempty"`
 	// SourceRef references the object that created this Monitor.
 	SourceRef *corev1.TypedLocalObjectReference `json:"sourceRef,omitempty"`
 }
@@ -84,6 +86,12 @@ type MonitorValues struct {
 	// Type chooses the monitor type.
 	Type *pulsetictypes.RequestType `json:"type,omitempty"`
 
+	// Status pauses or resumes the monitor. 0 is paused, 1 is running.
+	// When unset, the monitor's running state is left as-is in Pulsetic.
+	//+optional
+	//+kubebuilder:validation:Enum=0;1
+	Status *int32 `json:"status,omitempty"`
+
 	MonitorDefaults `json:",inline"`
 }
 
@@ -105,6 +113,15 @@ type MonitorDefaults struct {
 	// OfflineNotificationDelay waits to notify until the site has been down for a time.
 	//+optional
 	OfflineNotificationDelay *metav1.Duration `json:"offlineNotificationDelay,omitempty"`
+}
+
+// DesiredRunning returns the running state requested by Status, or nil if it is unset.
+func (m MonitorValues) DesiredRunning() *bool {
+	if m.Status == nil {
+		return nil
+	}
+	running := *m.Status != 0
+	return &running
 }
 
 func (m MonitorValues) ToMonitor(defaults *MonitorDefaults) pulsetic.Monitor {

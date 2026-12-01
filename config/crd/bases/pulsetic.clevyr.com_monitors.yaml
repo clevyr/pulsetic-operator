@@ -98,6 +98,15 @@ spec:
                     description: OfflineNotificationDelay waits to notify until the
                       site has been down for a time.
                     type: string
+                  status:
+                    description: |-
+                      Status pauses or resumes the monitor. 0 is paused, 1 is running.
+                      When unset, the monitor's running state is left as-is in Pulsetic.
+                    enum:
+                    - 0
+                    - 1
+                    format: int32
+                    type: integer
                   timeout:
                     description: Timeout is the maximum amount of time that a request
                       can take before the check is considered down.
@@ -161,6 +170,11 @@ spec:
                 - name
                 type: object
                 x-kubernetes-map-type: atomic
+              status:
+                description: Status mirrors Running for the scale subresource. 0 is
+                  paused, 1 is running.
+                format: int32
+                type: integer
             required:
             - ready
             type: object

@@ -108,6 +108,9 @@ func (r *MonitorReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return ctrl.Result{}, nil
 	}
 
+	params := monitor.Spec.Monitor.ToMonitor(account.Spec.MonitorDefaults).EditParams()
+	params.IsRunning = monitor.Spec.Monitor.DesiredRunning()
+
 	psmonitor, err := tryFindMonitor(ctx, psclient, monitor.Status.ID, monitor.Spec.Monitor.URL)
 	if err != nil {
 		if !errors.Is(err, pulsetic.ErrMonitorNotFound) {
@@ -120,14 +123,18 @@ func (r *MonitorReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 			r.Recorder.Eventf(monitor, nil, corev1.EventTypeWarning, "CreateMonitorFailed", "CreateMonitor", "%v", err)
 			return ctrl.Result{}, err
 		}
+		if params.IsRunning != nil && *params.IsRunning != psmonitor.IsRunning {
+			if psmonitor, err = psclient.Monitors().UpdateParams(ctx, psmonitor.ID, params); err != nil {
+				r.Recorder.Eventf(monitor, nil, corev1.EventTypeWarning, "UpdateMonitorFailed", "UpdateMonitor", "%v", err)
+				return ctrl.Result{}, err
+			}
+		}
 		r.Recorder.Eventf(monitor, nil, corev1.EventTypeNormal,
 			"CreateMonitorSucceeded", "CreateMonitor",
 			"Created monitor %q in %v, next run in %v", monitor.Name, time.Since(start), monitor.Spec.Interval.Duration,
 		)
 	} else {
-		psmonitor, err = psclient.Monitors().Update(
-			ctx, psmonitor.ID, monitor.Spec.Monitor.ToMonitor(account.Spec.MonitorDefaults),
-		)
+		psmonitor, err = psclient.Monitors().UpdateParams(ctx, psmonitor.ID, params)
 		if err != nil {
 			r.Recorder.Eventf(monitor, nil, corev1.EventTypeWarning, "UpdateMonitorFailed", "UpdateMonitor", "%v", err)
 			return ctrl.Result{}, err
@@ -150,6 +157,10 @@ func (r *MonitorReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	monitor.Status.Ready = true
 	monitor.Status.ID = psmonitor.ID
 	monitor.Status.Running = psmonitor.IsRunning
+	monitor.Status.Status = 0
+	if psmonitor.IsRunning {
+		monitor.Status.Status = 1
+	}
 	if err := r.Status().Update(ctx, monitor); err != nil {
 		r.Recorder.Eventf(monitor, nil, corev1.EventTypeWarning, "UpdateStatusFailed", "UpdateStatus", "%v", err)
 		return ctrl.Result{}, err

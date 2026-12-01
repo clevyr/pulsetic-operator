@@ -152,7 +152,11 @@ type UpdateResponse struct {
 }
 
 func (m MonitorClient) Update(ctx context.Context, id int64, monitor Monitor) (Monitor, error) {
-	b, err := json.Marshal(monitor.EditParams())
+	return m.UpdateParams(ctx, id, monitor.EditParams())
+}
+
+func (m MonitorClient) UpdateParams(ctx context.Context, id int64, params MonitorEditParams) (Monitor, error) {
+	b, err := json.Marshal(params)
 	if err != nil {
 		return Monitor{}, err
 	}

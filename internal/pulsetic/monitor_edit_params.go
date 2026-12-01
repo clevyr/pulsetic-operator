@@ -10,6 +10,7 @@ type MonitorEditParams struct {
 	UptimeCheckFrequency     int      `json:"uptime_check_frequency,string,omitzero"`
 	OfflineNotificationDelay int      `json:"offline_notification_delay,string,omitzero"`
 	SSLCheck                 IntBool  `json:"ssl_check,omitzero"`
+	IsRunning                *bool    `json:"is_running,omitempty"`
 	Request                  Request  `json:"request,omitzero"`
 	Response                 Response `json:"response,omitzero"`
 }

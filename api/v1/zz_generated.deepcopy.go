@@ -266,6 +266,11 @@ func (in *MonitorValues) DeepCopyInto(out *MonitorValues) {
 		*out = new(pulsetictypes.RequestType)
 		**out = **in
 	}
+	if in.Status != nil {
+		in, out := &in.Status, &out.Status
+		*out = new(int32)
+		**out = **in
+	}
 	in.MonitorDefaults.DeepCopyInto(&out.MonitorDefaults)
 }
 
