@@ -26,7 +26,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -41,7 +41,7 @@ var ClusterResourceNamespace = "pulsetic-system"
 type AccountReconciler struct {
 	client.Client
 	Scheme   *runtime.Scheme
-	Recorder record.EventRecorder
+	Recorder events.EventRecorder
 }
 
 var ErrKeyNotFound = errors.New("secret key not found")
@@ -50,7 +50,7 @@ var ErrKeyNotFound = errors.New("secret key not found")
 //+kubebuilder:rbac:groups=pulsetic.clevyr.com,resources=accounts/status,verbs=get;update;patch
 //+kubebuilder:rbac:groups=pulsetic.clevyr.com,resources=accounts/finalizers,verbs=update
 //+kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
-//+kubebuilder:rbac:groups=core,resources=events,verbs=create;patch
+//+kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
@@ -67,7 +67,7 @@ func (r *AccountReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 
 	apiKey, err := GetAPIKey(ctx, r.Client, account)
 	if err != nil {
-		r.Recorder.Event(account, "Warning", "GetAPIKeyFailed", err.Error())
+		r.Recorder.Eventf(account, nil, corev1.EventTypeWarning, "GetAPIKeyFailed", "GetAPIKey", "%v", err)
 		return ctrl.Result{}, err
 	}
 
@@ -76,11 +76,15 @@ func (r *AccountReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		if err != nil {
 			account.Status.Ready = false
 			if err := r.Status().Update(ctx, account); err != nil {
-				r.Recorder.Event(account, "Warning", "UpdateStatusFailed", err.Error())
+				r.Recorder.Eventf(account, nil, corev1.EventTypeWarning,
+					"UpdateStatusFailed", "UpdateStatus", "%v", err,
+				)
 				return ctrl.Result{}, err
 			}
 
-			r.Recorder.Event(account, "Warning", "AuthenticationFailed", err.Error())
+			r.Recorder.Eventf(account, nil, corev1.EventTypeWarning,
+				"AuthenticationFailed", "Authentication", "%v", err,
+			)
 			return ctrl.Result{}, err
 		}
 		break
@@ -88,7 +92,7 @@ func (r *AccountReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 
 	account.Status.Ready = true
 	if err := r.Status().Update(ctx, account); err != nil {
-		r.Recorder.Event(account, "Warning", "UpdateStatusFailed", err.Error())
+		r.Recorder.Eventf(account, nil, corev1.EventTypeWarning, "UpdateStatusFailed", "UpdateStatus", "%v", err)
 		return ctrl.Result{}, err
 	}
 

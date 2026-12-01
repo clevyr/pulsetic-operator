@@ -29,7 +29,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
@@ -46,7 +46,7 @@ const (
 // into Monitor objects.
 type SourceReconciler struct {
 	client.Client
-	Recorder record.EventRecorder
+	Recorder events.EventRecorder
 }
 
 func (r *SourceReconciler) ReconcileSource(
@@ -59,7 +59,7 @@ func (r *SourceReconciler) ReconcileSource(
 
 	list, err := r.findMonitors(ctx, kind, obj.GetNamespace(), obj.GetName())
 	if err != nil {
-		r.Recorder.Event(obj, "Warning", "FindMonitorFailed", err.Error())
+		r.Recorder.Eventf(obj, nil, corev1.EventTypeWarning, "FindMonitorFailed", "FindMonitor", "%v", err)
 		return err
 	}
 
@@ -68,14 +68,18 @@ func (r *SourceReconciler) ReconcileSource(
 		if controllerutil.ContainsFinalizer(obj, FinalizerName) {
 			for _, monitor := range list.Items {
 				if err := r.Delete(ctx, &monitor); err != nil {
-					r.Recorder.Event(obj, "Warning", "DeleteMonitorFailed", err.Error())
+					r.Recorder.Eventf(obj, nil, corev1.EventTypeWarning,
+						"DeleteMonitorFailed", "DeleteMonitor", "%v", err,
+					)
 					return err
 				}
 			}
 
 			controllerutil.RemoveFinalizer(obj, FinalizerName)
 			if err := r.Update(ctx, obj); err != nil {
-				r.Recorder.Event(obj, "Warning", "RemoveFinalizerFailed", err.Error())
+				r.Recorder.Eventf(obj, nil, corev1.EventTypeWarning,
+					"RemoveFinalizerFailed", "RemoveFinalizer", "%v", err,
+				)
 				return err
 			}
 		}
@@ -88,8 +92,9 @@ func (r *SourceReconciler) ReconcileSource(
 	var enabled bool
 	if val, ok := annotations[EnabledAnnotation]; ok {
 		if enabled, err = strconv.ParseBool(val); err != nil {
-			r.Recorder.Event(obj, "Warning", "ParseAnnotationFailed",
-				"Parsing annotation "+strconv.Quote(AnnotationPrefix+EnabledAnnotation)+": "+err.Error(),
+			r.Recorder.Eventf(obj, nil, corev1.EventTypeWarning,
+				"ParseAnnotationFailed", "ParseAnnotation",
+				"Parsing annotation %q: %v", AnnotationPrefix+EnabledAnnotation, err,
 			)
 			return err
 		}
@@ -101,18 +106,23 @@ func (r *SourceReconciler) ReconcileSource(
 			// Delete existing Monitor
 			for _, monitor := range list.Items {
 				if err := r.Delete(ctx, &monitor); err != nil {
-					r.Recorder.Event(obj, "Warning", "DeleteMonitorFailed", err.Error())
+					r.Recorder.Eventf(obj, nil, corev1.EventTypeWarning,
+						"DeleteMonitorFailed", "DeleteMonitor", "%v", err,
+					)
 					return err
 				}
 
-				r.Recorder.Event(obj, "Normal", "DeleteMonitorSucceeded",
-					"Deleted monitor "+strconv.Quote(monitor.Name)+" in "+time.Since(start).String(),
+				r.Recorder.Eventf(obj, nil, corev1.EventTypeNormal,
+					"DeleteMonitorSucceeded", "DeleteMonitor",
+					"Deleted monitor %q in %v", monitor.Name, time.Since(start),
 				)
 			}
 
 			controllerutil.RemoveFinalizer(obj, FinalizerName)
 			if err := r.Update(ctx, obj); err != nil {
-				r.Recorder.Event(obj, "Warning", "RemoveFinalizerFailed", err.Error())
+				r.Recorder.Eventf(obj, nil, corev1.EventTypeWarning,
+					"RemoveFinalizerFailed", "RemoveFinalizer", "%v", err,
+				)
 				return err
 			}
 		}
@@ -130,32 +140,31 @@ func (r *SourceReconciler) ReconcileSource(
 
 	urlStr, err := getValues(obj, annotations)
 	if err != nil {
-		r.Recorder.Event(obj, "Warning", "GetValuesFailed", err.Error())
+		r.Recorder.Eventf(obj, nil, corev1.EventTypeWarning, "GetValuesFailed", "GetValues", "%v", err)
 		return err
 	}
 
 	for _, monitor := range list.Items {
 		if err := r.updateValues(&monitor, annotations, urlStr); err != nil {
-			r.Recorder.Event(obj, "Warning", "ParseAnnotationFailed", err.Error())
+			r.Recorder.Eventf(obj, nil, corev1.EventTypeWarning, "ParseAnnotationFailed", "ParseAnnotation", "%v", err)
 			return err
 		}
 
 		if create {
 			if err := r.Create(ctx, &monitor); err != nil {
-				r.Recorder.Event(obj, "Warning", "CreateMonitorFailed", err.Error())
+				r.Recorder.Eventf(obj, nil, corev1.EventTypeWarning, "CreateMonitorFailed", "CreateMonitor", "%v", err)
 				return err
 			}
-			r.Recorder.Event(obj, "Normal", "CreateMonitorSucceeded",
-				"Created monitor "+strconv.Quote(monitor.Name)+" in "+time.Since(start).String(),
+			r.Recorder.Eventf(obj, nil, corev1.EventTypeNormal,
+				"CreateMonitorSucceeded", "CreateMonitor", "Created monitor %q in %v", monitor.Name, time.Since(start),
 			)
 		} else {
 			if err := r.Update(ctx, &monitor); err != nil {
-				r.Recorder.Event(obj, "Warning", "UpdateMonitorFailed", err.Error())
+				r.Recorder.Eventf(obj, nil, corev1.EventTypeWarning, "UpdateMonitorFailed", "UpdateMonitor", "%v", err)
 				return err
 			}
-			r.Recorder.Event(
-				obj, "Normal", "UpdateMonitorSucceeded",
-				"Updated monitor "+strconv.Quote(monitor.Name)+" in "+time.Since(start).String(),
+			r.Recorder.Eventf(obj, nil, corev1.EventTypeNormal,
+				"UpdateMonitorSucceeded", "UpdateMonitor", "Updated monitor %q in %v", monitor.Name, time.Since(start),
 			)
 		}
 
@@ -165,7 +174,9 @@ func (r *SourceReconciler) ReconcileSource(
 		}
 
 		if err := r.Status().Update(ctx, &monitor); err != nil {
-			r.Recorder.Event(obj, "Warning", "UpdateMonitorStatusFailed", err.Error())
+			r.Recorder.Eventf(obj, nil, corev1.EventTypeWarning,
+				"UpdateMonitorStatusFailed", "UpdateMonitorStatus", "%v", err,
+			)
 			return err
 		}
 	}
@@ -173,7 +184,7 @@ func (r *SourceReconciler) ReconcileSource(
 	if !controllerutil.ContainsFinalizer(obj, FinalizerName) {
 		controllerutil.AddFinalizer(obj, FinalizerName)
 		if err := r.Update(ctx, obj); err != nil {
-			r.Recorder.Event(obj, "Warning", "AddFinalizerFailed", err.Error())
+			r.Recorder.Eventf(obj, nil, corev1.EventTypeWarning, "AddFinalizerFailed", "AddFinalizer", "%v", err)
 			return err
 		}
 	}

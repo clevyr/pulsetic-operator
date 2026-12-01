@@ -220,7 +220,7 @@ func main() {
 	if err = (&controller.MonitorReconciler{
 		Client:   mgr.GetClient(),
 		Scheme:   mgr.GetScheme(),
-		Recorder: mgr.GetEventRecorderFor("pulsetic-controller"),
+		Recorder: mgr.GetEventRecorder("pulsetic-controller"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Monitor")
 		os.Exit(1)
@@ -228,7 +228,7 @@ func main() {
 	if err = (&controller.AccountReconciler{
 		Client:   mgr.GetClient(),
 		Scheme:   mgr.GetScheme(),
-		Recorder: mgr.GetEventRecorderFor("pulsetic-controller"),
+		Recorder: mgr.GetEventRecorder("pulsetic-controller"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Account")
 		os.Exit(1)
@@ -236,7 +236,7 @@ func main() {
 	if err = (&controller.IngressReconciler{
 		Client:   mgr.GetClient(),
 		Scheme:   mgr.GetScheme(),
-		Recorder: mgr.GetEventRecorderFor("pulsetic-controller"),
+		Recorder: mgr.GetEventRecorder("pulsetic-controller"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Ingress")
 		os.Exit(1)
@@ -244,7 +244,7 @@ func main() {
 	if err = (&controller.HTTPRouteReconciler{
 		Client:   mgr.GetClient(),
 		Scheme:   mgr.GetScheme(),
-		Recorder: mgr.GetEventRecorderFor("pulsetic-controller"),
+		Recorder: mgr.GetEventRecorder("pulsetic-controller"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "HTTPRoute")
 		os.Exit(1)
