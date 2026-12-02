@@ -69,7 +69,7 @@ func (c Client) Do(ctx context.Context, method, endpoint string, body io.Reader)
 		c.state.blockFor(retryAfter(res))
 	}
 
-	if res.StatusCode > 400 {
+	if res.StatusCode >= 400 {
 		errRes := ResponseError{Response: res}
 		if b, err := io.ReadAll(res.Body); err == nil {
 			if err := json.Unmarshal(b, &errRes); err != nil {

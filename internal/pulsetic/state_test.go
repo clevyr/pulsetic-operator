@@ -191,3 +191,15 @@ func TestStoreListSkipsAfterConcurrentWrite(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "Fresh", list[0].Name)
 }
+
+func TestDoTreatsBadRequestAsError(t *testing.T) {
+	api := &fakeAPI{status: http.StatusBadRequest}
+	c := newFakeClient(t, api)
+
+	res, err := c.Do(t.Context(), http.MethodGet, "/monitors", nil) //nolint:bodyclose
+	assert.Nil(t, res)
+	var respErr ResponseError
+	require.ErrorAs(t, err, &respErr)
+	assert.Equal(t, http.StatusBadRequest, respErr.Response.StatusCode)
+	assert.Equal(t, "error", respErr.Message)
+}
