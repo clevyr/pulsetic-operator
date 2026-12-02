@@ -5,6 +5,7 @@ go 1.27.4
 require (
 	cloud.google.com/go/pubsub/v2 v2.9.0
 	github.com/go-viper/mapstructure/v2 v2.5.0
+	github.com/jellydator/ttlcache/v3 v3.4.1
 	github.com/knadh/koanf/maps v0.1.3
 	github.com/onsi/ginkgo/v2 v2.35.0
 	github.com/onsi/gomega v1.44.0

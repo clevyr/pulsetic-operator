@@ -105,6 +105,19 @@ func fakeMonitors(n int) []Monitor {
 	return monitors
 }
 
+func TestFindByIDUsesOneListForMany(t *testing.T) {
+	api := &fakeAPI{monitors: fakeMonitors(5)}
+	c := newFakeClient(t, api)
+
+	for id := int64(1); id <= 5; id++ {
+		m, err := c.Monitors().FindByID(t.Context(), id)
+		require.NoError(t, err)
+		assert.Equal(t, id, m.ID)
+	}
+	assert.EqualValues(t, 3, api.lists.Load(), "one full list across 3 pages")
+	assert.Zero(t, api.gets.Load())
+}
+
 func TestFindByIDNotFound(t *testing.T) {
 	api := &fakeAPI{monitors: fakeMonitors(1)}
 	c := newFakeClient(t, api)
@@ -112,6 +125,23 @@ func TestFindByIDNotFound(t *testing.T) {
 	_, err := c.Monitors().FindByID(t.Context(), 99)
 	require.ErrorIs(t, err, ErrMonitorNotFound)
 	assert.EqualValues(t, 1, api.gets.Load(), "falls back to a direct lookup")
+}
+
+func TestFindByURLRefreshesBeforeNotFound(t *testing.T) {
+	api := &fakeAPI{monitors: fakeMonitors(1)}
+	c := newFakeClient(t, api)
+
+	_, err := c.Monitors().FindByURL(t.Context(), "https://example.com/1")
+	require.NoError(t, err)
+
+	api.monitors = fakeMonitors(2)
+	m, err := c.Monitors().FindByURL(t.Context(), "https://example.com/2/")
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, m.ID)
+	assert.EqualValues(t, 2, api.lists.Load())
+
+	_, err = c.Monitors().FindByURL(t.Context(), "https://example.com/missing")
+	require.ErrorIs(t, err, ErrMonitorNotFound)
 }
 
 func TestGetDoesNotFallBackOnRateLimit(t *testing.T) {
@@ -127,4 +157,37 @@ func TestGetDoesNotFallBackOnRateLimit(t *testing.T) {
 	assert.Equal(t, http.StatusTooManyRequests, respErr.Response.StatusCode)
 	assert.EqualValues(t, 1, api.requests.Load(), "no URL fallback after a 429")
 	assert.Greater(t, c.state.waitDuration(), time.Duration(0), "Retry-After blocks further requests")
+}
+
+func TestUpdateRefreshesCache(t *testing.T) {
+	api := &fakeAPI{monitors: fakeMonitors(1)}
+	c := newFakeClient(t, api)
+
+	_, err := c.Monitors().FindByID(t.Context(), 1)
+	require.NoError(t, err)
+
+	const name = "Updated"
+	api.monitors[0].Name = name
+	_, err = c.Monitors().UpdateParams(t.Context(), 1, MonitorEditParams{Name: name})
+	require.NoError(t, err)
+
+	m, err := c.Monitors().FindByID(t.Context(), 1)
+	require.NoError(t, err)
+	assert.Equal(t, name, m.Name)
+	assert.EqualValues(t, 1, api.lists.Load())
+}
+
+func TestStoreListSkipsAfterConcurrentWrite(t *testing.T) {
+	key := t.Name()
+	gen := listGeneration(key)
+	storeCachedMonitor(key, Monitor{ID: 1, Name: "Updated"})
+	storeList(key, []Monitor{{ID: 1, Name: "Stale"}}, gen)
+
+	_, ok := cachedList(key)
+	assert.False(t, ok, "a list fetched before a write must not be cached")
+
+	storeList(key, []Monitor{{ID: 1, Name: "Fresh"}}, listGeneration(key))
+	list, ok := cachedList(key)
+	require.True(t, ok)
+	assert.Equal(t, "Fresh", list[0].Name)
 }

@@ -83,6 +83,30 @@ func (m MonitorClient) List(ctx context.Context) iter.Seq2[Monitor, error] {
 	}
 }
 
+// ListAll fetches every monitor and refreshes the shared list cache.
+func (m MonitorClient) ListAll(ctx context.Context) ([]Monitor, error) {
+	gen := listGeneration(m.client.apiKey)
+	var list []Monitor
+	for monitor, err := range m.List(ctx) {
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, monitor)
+	}
+	storeList(m.client.apiKey, list, gen)
+	return list, nil
+}
+
+func (m MonitorClient) cachedList() ([]Monitor, bool) {
+	return cachedList(m.client.apiKey)
+}
+
+func (m MonitorClient) remember(monitor Monitor) {
+	if monitor.ID != 0 {
+		storeCachedMonitor(m.client.apiKey, monitor)
+	}
+}
+
 func (m MonitorClient) ListPage(ctx context.Context, page int) (*ListResponse, error) {
 	u := endpointMonitors + "?page=" + strconv.Itoa(page)
 
@@ -122,6 +146,19 @@ func (m MonitorClient) Get(ctx context.Context, opts ...FindOption) (Monitor, er
 }
 
 func (m MonitorClient) FindByID(ctx context.Context, id int64) (Monitor, error) {
+	list, ok := m.cachedList()
+	if !ok {
+		var err error
+		if list, err = m.ListAll(ctx); err != nil {
+			return Monitor{}, err
+		}
+	}
+	for _, monitor := range list {
+		if monitor.ID == id {
+			return monitor, nil
+		}
+	}
+
 	u := path.Join(endpointMonitors, strconv.FormatInt(id, 10))
 
 	res, err := m.client.Do(ctx, http.MethodGet, u, nil)
@@ -140,16 +177,38 @@ func (m MonitorClient) FindByID(ctx context.Context, id int64) (Monitor, error) 
 	if parsed.Data.ID == 0 {
 		return Monitor{}, ErrMonitorNotFound
 	}
+	if err == nil {
+		m.remember(parsed.Data)
+	}
 	return parsed.Data, err
 }
 
+// FindByURL searches the cached monitor list, and only reports ErrMonitorNotFound
+// after a fresh list, so a stale cache can't cause a duplicate monitor.
 func (m MonitorClient) FindByURL(ctx context.Context, url string) (Monitor, error) {
-	for monitor, err := range m.List(ctx) {
-		if err != nil || URLsEqual(monitor.URL, url) {
-			return monitor, err
+	if list, ok := m.cachedList(); ok {
+		if monitor, found := findURL(list, url); found {
+			return monitor, nil
 		}
 	}
+
+	list, err := m.ListAll(ctx)
+	if err != nil {
+		return Monitor{}, err
+	}
+	if monitor, found := findURL(list, url); found {
+		return monitor, nil
+	}
 	return Monitor{}, ErrMonitorNotFound
+}
+
+func findURL(list []Monitor, url string) (Monitor, bool) {
+	for _, monitor := range list {
+		if URLsEqual(monitor.URL, url) {
+			return monitor, true
+		}
+	}
+	return Monitor{}, false
 }
 
 type UpdateResponse struct {
@@ -178,6 +237,7 @@ func (m MonitorClient) UpdateParams(ctx context.Context, id int64, params Monito
 		return Monitor{}, err
 	}
 
+	m.remember(parsed.Data)
 	return parsed.Data, nil
 }
 
@@ -188,5 +248,6 @@ func (m MonitorClient) Delete(ctx context.Context, id int64) error {
 		return err
 	}
 	defer consumeAndClose(res.Body)
+	forgetCachedMonitor(m.client.apiKey, id)
 	return nil
 }
