@@ -168,16 +168,33 @@ func (r *MonitorReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		params.IsRunning, maintenancePaused = maintenance.DesiredRunning(
 			monitor.Spec.Monitor.DesiredRunning(), psmonitor.IsRunning, inMaintenance, monitor.Status.MaintenancePaused,
 		)
-		psmonitor, err = psclient.Monitors().UpdateParams(ctx, psmonitor.ID, params)
-		if err != nil {
-			r.Recorder.Eventf(monitor, nil, corev1.EventTypeWarning, "UpdateMonitorFailed", "UpdateMonitor", "%v", err)
-			return ctrl.Result{}, err
-		}
+		if !params.Matches(psmonitor) {
+			psmonitor, err = psclient.Monitors().UpdateParams(ctx, psmonitor.ID, params)
+			if err != nil {
+				r.Recorder.Eventf(
+					monitor,
+					nil,
+					corev1.EventTypeWarning,
+					"UpdateMonitorFailed",
+					"UpdateMonitor",
+					"%v",
+					err,
+				)
+				return ctrl.Result{}, err
+			}
 
-		r.Recorder.Eventf(monitor, nil, corev1.EventTypeNormal,
-			"UpdateMonitorSucceeded", "UpdateMonitor",
-			"Updated monitor %q in %v, next run in %v", monitor.Name, time.Since(start), monitor.Spec.Interval.Duration,
-		)
+			r.Recorder.Eventf(
+				monitor,
+				nil,
+				corev1.EventTypeNormal,
+				"UpdateMonitorSucceeded",
+				"UpdateMonitor",
+				"Updated monitor %q in %v, next run in %v",
+				monitor.Name,
+				time.Since(start),
+				monitor.Spec.Interval.Duration,
+			)
+		}
 	}
 
 	if monitor.Spec.Account.Name == "" {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/clevyr/pulsetic-operator/internal/pulsetic/pulsetictypes"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -32,6 +33,38 @@ func TestMonitorEditParams_IsRunning(t *testing.T) {
 				return
 			}
 			assert.Equal(t, tt.want, v)
+		})
+	}
+}
+
+func TestMonitorEditParamsMatches(t *testing.T) {
+	running, paused := true, false
+	current := Monitor{
+		Name:                 "Example",
+		URL:                  "https://example.org",
+		UptimeCheckFrequency: 60,
+		IsRunning:            true,
+		RequestMethod:        pulsetictypes.MethodHEAD,
+		RequestTimeout:       10,
+	}
+
+	tests := []struct {
+		name   string
+		params MonitorEditParams
+		want   bool
+	}{
+		{"empty", MonitorEditParams{}, true},
+		{"same", MonitorEditParams{Name: "Example", URL: "https://example.org", UptimeCheckFrequency: 60}, true},
+		{"same running", MonitorEditParams{IsRunning: &running}, true},
+		{"same request", MonitorEditParams{Request: Request{Method: "head", Timeout: 10}}, true},
+		{"renamed", MonitorEditParams{Name: "Other"}, false},
+		{"interval", MonitorEditParams{UptimeCheckFrequency: 300}, false},
+		{"pause", MonitorEditParams{IsRunning: &paused}, false},
+		{"request method", MonitorEditParams{Request: Request{Method: "get"}}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tt.params.Matches(current))
 		})
 	}
 }

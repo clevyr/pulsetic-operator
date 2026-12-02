@@ -1,6 +1,8 @@
 package pulsetic
 
 import (
+	"encoding/json"
+	"reflect"
 	"strings"
 )
 
@@ -53,4 +55,50 @@ func (m Monitor) EditParams() MonitorEditParams {
 			Headers: m.ResponseHeaders,
 		},
 	}
+}
+
+// Matches reports whether every field set in p already has the same value in m,
+// so an update would not change anything.
+func (p MonitorEditParams) Matches(m Monitor) bool {
+	current := m.EditParams()
+	current.IsRunning = &m.IsRunning
+
+	want, err := toMap(p)
+	if err != nil {
+		return false
+	}
+	have, err := toMap(current)
+	if err != nil {
+		return false
+	}
+	return isSubset(want, have)
+}
+
+func toMap(v any) (map[string]any, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	return out, json.Unmarshal(b, &out)
+}
+
+func isSubset(want, have map[string]any) bool {
+	for k, wv := range want {
+		hv, ok := have[k]
+		if !ok {
+			return false
+		}
+		wm, wIsMap := wv.(map[string]any)
+		hm, hIsMap := hv.(map[string]any)
+		switch {
+		case wIsMap && hIsMap:
+			if !isSubset(wm, hm) {
+				return false
+			}
+		case !reflect.DeepEqual(wv, hv):
+			return false
+		}
+	}
+	return true
 }
