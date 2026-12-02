@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 )
 
 func NewClient(apiKey string) Client {
@@ -16,12 +17,13 @@ func NewClient(apiKey string) Client {
 		api = strings.TrimSuffix(env, "/")
 	}
 
-	return Client{url: api, apiKey: apiKey}
+	return Client{url: api, apiKey: apiKey, state: stateFor(apiKey)}
 }
 
 type Client struct {
 	url    string
 	apiKey string
+	state  *state
 }
 
 func (c Client) NewRequest(ctx context.Context, method, endpoint string, body io.Reader) (*http.Request, error) {
@@ -46,9 +48,25 @@ func (c Client) Do(ctx context.Context, method, endpoint string, body io.Reader)
 		return nil, err
 	}
 
+	if c.state != nil {
+		if wait := c.state.waitDuration(); wait > 0 {
+			t := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return nil, ctx.Err()
+			case <-t.C:
+			}
+		}
+	}
+
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, err
+	}
+
+	if res.StatusCode == http.StatusTooManyRequests && c.state != nil {
+		c.state.blockFor(retryAfter(res))
 	}
 
 	if res.StatusCode > 400 {
