@@ -108,8 +108,9 @@ func (m MonitorClient) Get(ctx context.Context, opts ...FindOption) (Monitor, er
 	}
 
 	if findBy.ID != nil && *findBy.ID != 0 {
-		if m, err := m.FindByID(ctx, *findBy.ID); err == nil {
-			return m, nil
+		monitor, err := m.FindByID(ctx, *findBy.ID)
+		if !errors.Is(err, ErrMonitorNotFound) {
+			return monitor, err
 		}
 	}
 
@@ -125,6 +126,10 @@ func (m MonitorClient) FindByID(ctx context.Context, id int64) (Monitor, error) 
 
 	res, err := m.client.Do(ctx, http.MethodGet, u, nil)
 	if err != nil {
+		if respErr := (ResponseError{}); errors.As(err, &respErr) &&
+			respErr.Response != nil && respErr.Response.StatusCode == http.StatusNotFound {
+			return Monitor{}, ErrMonitorNotFound
+		}
 		return Monitor{}, err
 	}
 	defer consumeAndClose(res.Body)

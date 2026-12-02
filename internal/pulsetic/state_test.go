@@ -1,11 +1,17 @@
 package pulsetic
 
 import (
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestRetryAfter(t *testing.T) {
@@ -30,4 +36,95 @@ func TestStateFor(t *testing.T) {
 	first := stateFor(t.Name())
 	assert.Same(t, first, stateFor(t.Name()))
 	assert.NotSame(t, first, stateFor(t.Name()+"-other"))
+}
+
+type fakeAPI struct {
+	monitors []Monitor
+	status   int
+	requests atomic.Int32
+	lists    atomic.Int32
+	gets     atomic.Int32
+	puts     atomic.Int32
+}
+
+func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.requests.Add(1)
+	w.Header().Set("Content-Type", "application/json")
+	if f.status != 0 {
+		w.Header().Set("Retry-After", "1")
+		w.WriteHeader(f.status)
+		_, _ = w.Write([]byte(`{"message":"error"}`))
+		return
+	}
+
+	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/monitors":
+		f.lists.Add(1)
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		const perPage = 2
+		lastPage := max((len(f.monitors)+perPage-1)/perPage, 1)
+		start := min((page-1)*perPage, len(f.monitors))
+		end := min(start+perPage, len(f.monitors))
+		_ = json.NewEncoder(w).Encode(ListResponse{CurrentPage: page, LastPage: lastPage, Data: f.monitors[start:end]})
+	case strings.HasPrefix(r.URL.Path, "/monitors/"):
+		id, _ := strconv.ParseInt(strings.TrimPrefix(r.URL.Path, "/monitors/"), 10, 64)
+		if r.Method == http.MethodPut {
+			f.puts.Add(1)
+		} else {
+			f.gets.Add(1)
+		}
+		for _, m := range f.monitors {
+			if m.ID == id {
+				_ = json.NewEncoder(w).Encode(UpdateResponse{Data: m})
+				return
+			}
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"message":"Not found."}`))
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func newFakeClient(t *testing.T, api *fakeAPI) Client {
+	t.Helper()
+	srv := httptest.NewServer(api)
+	t.Cleanup(srv.Close)
+	return Client{url: srv.URL, apiKey: t.Name(), state: &state{}}
+}
+
+func fakeMonitors(n int) []Monitor {
+	monitors := make([]Monitor, 0, n)
+	for i := 1; i <= n; i++ {
+		monitors = append(monitors, Monitor{
+			ID:        int64(i),
+			URL:       "https://example.com/" + strconv.Itoa(i),
+			IsRunning: true,
+		})
+	}
+	return monitors
+}
+
+func TestFindByIDNotFound(t *testing.T) {
+	api := &fakeAPI{monitors: fakeMonitors(1)}
+	c := newFakeClient(t, api)
+
+	_, err := c.Monitors().FindByID(t.Context(), 99)
+	require.ErrorIs(t, err, ErrMonitorNotFound)
+	assert.EqualValues(t, 1, api.gets.Load(), "falls back to a direct lookup")
+}
+
+func TestGetDoesNotFallBackOnRateLimit(t *testing.T) {
+	api := &fakeAPI{status: http.StatusTooManyRequests}
+	c := newFakeClient(t, api)
+
+	_, err := c.Monitors().Get(t.Context(), FindByID(1), FindByURL("https://example.com"))
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrMonitorNotFound)
+
+	var respErr ResponseError
+	require.ErrorAs(t, err, &respErr)
+	assert.Equal(t, http.StatusTooManyRequests, respErr.Response.StatusCode)
+	assert.EqualValues(t, 1, api.requests.Load(), "no URL fallback after a 429")
+	assert.Greater(t, c.state.waitDuration(), time.Duration(0), "Retry-After blocks further requests")
 }
