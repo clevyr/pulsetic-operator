@@ -290,9 +290,18 @@ func (r *MonitorReconciler) monitorsForAccount(ctx context.Context, obj client.O
 	requests := make([]reconcile.Request, 0, len(list.Items))
 	for _, monitor := range list.Items {
 		name := monitor.Spec.Account.Name
-		if name == account.Name || (name == "" && account.Spec.IsDefault) {
-			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&monitor)})
+		if name != account.Name && (name != "" || !account.Spec.IsDefault) {
+			continue
 		}
+		if !monitor.Status.MaintenancePaused {
+			applies, err := r.maintenanceApplies(ctx, monitor.Namespace)
+			if err != nil {
+				log.FromContext(ctx).Error(err, "Failed to check maintenance namespace", "namespace", monitor.Namespace)
+			} else if !applies {
+				continue
+			}
+		}
+		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&monitor)})
 	}
 	return requests
 }
