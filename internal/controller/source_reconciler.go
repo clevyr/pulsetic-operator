@@ -27,6 +27,7 @@ import (
 	"github.com/go-viper/mapstructure/v2"
 	"github.com/knadh/koanf/maps"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/client-go/tools/events"
@@ -145,6 +146,7 @@ func (r *SourceReconciler) ReconcileSource(
 	}
 
 	for _, monitor := range list.Items {
+		before := monitor.DeepCopy()
 		if err := r.updateValues(&monitor, annotations, urlStr); err != nil {
 			r.Recorder.Eventf(obj, nil, corev1.EventTypeWarning, "ParseAnnotationFailed", "ParseAnnotation", "%v", err)
 			return err
@@ -158,7 +160,7 @@ func (r *SourceReconciler) ReconcileSource(
 			r.Recorder.Eventf(obj, nil, corev1.EventTypeNormal,
 				"CreateMonitorSucceeded", "CreateMonitor", "Created monitor %q in %v", monitor.Name, time.Since(start),
 			)
-		} else {
+		} else if !equality.Semantic.DeepEqual(before.Spec, monitor.Spec) {
 			if err := r.Update(ctx, &monitor); err != nil {
 				r.Recorder.Eventf(obj, nil, corev1.EventTypeWarning, "UpdateMonitorFailed", "UpdateMonitor", "%v", err)
 				return err
@@ -168,10 +170,14 @@ func (r *SourceReconciler) ReconcileSource(
 			)
 		}
 
-		monitor.Status.SourceRef = &corev1.TypedLocalObjectReference{
+		sourceRef := &corev1.TypedLocalObjectReference{
 			Kind: kind,
 			Name: obj.GetName(),
 		}
+		if equality.Semantic.DeepEqual(monitor.Status.SourceRef, sourceRef) {
+			continue
+		}
+		monitor.Status.SourceRef = sourceRef
 
 		if err := r.Status().Update(ctx, &monitor); err != nil {
 			r.Recorder.Eventf(obj, nil, corev1.EventTypeWarning,
