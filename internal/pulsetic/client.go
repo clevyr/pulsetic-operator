@@ -70,6 +70,7 @@ func (c Client) Do(ctx context.Context, method, endpoint string, body io.Reader)
 	}
 
 	if res.StatusCode >= 400 {
+		defer consumeAndClose(res.Body)
 		errRes := ResponseError{Response: res}
 		if b, err := io.ReadAll(res.Body); err == nil {
 			if err := json.Unmarshal(b, &errRes); err != nil {
