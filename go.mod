@@ -1,6 +1,6 @@
 module github.com/clevyr/pulsetic-operator
 
-go 1.27.4
+go 1.27.5
 
 require (
 	cloud.google.com/go/pubsub/v2 v2.9.0
